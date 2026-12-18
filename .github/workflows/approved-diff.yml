@@ -1,0 +1,61 @@
+name: Approved diff
+
+# Sets the commit status `approved-diff` on each pull request's head commit (.github/scripts/approved-diff.py): success
+# once someone with write access who didn't push it approved the head commit, or an older commit with the same diff, so a
+# rebase that changes no line keeps an approval. A repository's `main` ruleset (infra/projects/saas/github.ts in
+# dinetap-global/core, `approvedDiff`) requires it and doesn't dismiss approvals on push.
+# This repository runs it on its own pull requests; every other one calls it (workflow_call) from a workflow of its own
+# with the same three triggers, so the script lives only here.
+# The script is this repository's main, checked out on its own: the job never checks out the pull request and runs no
+# code from it. pull_request_target runs this file from the default branch; pull_request_review runs the copy in the pull
+# request's merge commit, which still checks out main's script.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+  # Decides every open pull request again, after this check or the ruleset changes.
+  workflow_dispatch:
+  workflow_call:
+
+# Every job states the token permissions it needs; a calling job grants the same three.
+permissions: {}
+
+jobs:
+  decide:
+    name: approved-diff (decide)
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 5
+    # Several events for one commit start several runs; they run one after another, and each reads the pull request's
+    # state when it runs. A running one is never cancelled, because GitHub shows a cancelled job as a failed check.
+    concurrency:
+      group: approved-diff-${{ github.repository }}-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: false
+    permissions:
+      contents: read # the diffs compared
+      pull-requests: read # reviews
+      statuses: write # the approved-diff status
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          repository: dinetap-global/.github
+          ref: main
+          sparse-checkout: .github/scripts
+      - name: Decide and set the status
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PRS: ${{ github.event.pull_request.number }}
+          EVENT: ${{ github.event_name }}
+        # A pull request that adds the script runs this file (on pull_request_review) before main has it.
+        run: |
+          if [ ! -f .github/scripts/approved-diff.py ]; then
+            echo "::notice::dinetap-global/.github's main has no .github/scripts/approved-diff.py yet"
+            exit 0
+          fi
+          if [ "$EVENT" = workflow_dispatch ]; then
+            PRS=$(gh api --paginate "repos/$REPO/pulls?state=open&per_page=100" --jq '.[].number')
+          fi
+          for PR in $PRS; do PR=$PR python3 .github/scripts/approved-diff.py; done

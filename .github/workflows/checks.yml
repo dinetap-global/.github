@@ -1,0 +1,24 @@
+name: Checks
+
+# The fixtures of the scripts this repository serves to the others.
+on:
+  pull_request:
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  checks:
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: approved-diff fixtures (which approvals count)
+        run: python3 .github/scripts/approved-diff-test.py
