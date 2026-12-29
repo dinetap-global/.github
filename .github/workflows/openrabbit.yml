@@ -53,7 +53,8 @@ jobs:
         with:
           node-version: "20" # the version OpenRabbit's action.yml sets
       # OpenRabbit has no setting for this, and the AI tooling data handling policy needs it for our code: OpenRouter
-      # then uses only endpoints that keep nothing and train on nothing, and refuses the request when there is none.
+      # then uses only endpoints that don't train on it or store it, and refuses the request when there is none. Endpoints
+      # that keep prompts to detect abuse (Safety Retention) are ruled out only by the guardrail of the key's workspace.
       - name: Ask OpenRouter for zero data retention
         run: |
           sed -i "s/^      stream: false,$/&\n      provider: { data_collection: 'deny', zdr: true },/" src/llm/groq.ts
