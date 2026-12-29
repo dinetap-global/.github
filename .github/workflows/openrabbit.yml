@@ -61,7 +61,8 @@ jobs:
       #    otherwise posts a review that says nothing.
       # 3. GitHub counts each `@@` line after a file's first in a comment's position. OpenRabbit skips them, so comments
       #    after the first hunk land on the wrong line.
-      # 4. LLM_MODEL is a list, tried in order: when a model fails or gives an empty answer, the next one gets the request.
+      # 4. LLM_MODEL is a list, tried in order: when a model fails or gives an empty answer, the log says why and
+      #    the next one gets the request.
       - name: Edit OpenRabbit's source
         run: |
           git apply <<'PATCH'
@@ -99,10 +100,11 @@ jobs:
           +        }
           +        console.log(`Answer from ${(responseBody as any).model ?? model}`);
                    const text = extractTextFromResponse(responseBody);
-          @@ -266,3 +271,3 @@ export class GroqClient implements LLMClient {
+          @@ -266,3 +271,4 @@ export class GroqClient implements LLMClient {
                  } catch (error) {
           -        failures.push(`request to ${url} failed: ${describeFetchError(error)}`);
           +        failures.push(`${model} at ${url} failed: ${describeFetchError(error)}`);
+          +        console.log(failures.at(-1));
                  }
           diff --git a/src/reviewer.ts b/src/reviewer.ts
           --- a/src/reviewer.ts
@@ -127,7 +129,7 @@ jobs:
           LLM_API_KEY: ${{ secrets.OPENRABBIT_LLM_API_KEY }}
           LLM_PROVIDER: openrouter
           # Few free models keep nothing, and their shared limits are often spent, so a cheap paid one answers then.
-          LLM_MODEL: openrouter/free,z-ai/glm-5.3-flash
+          LLM_MODEL: openrouter/free,deepseek/deepseek-v4.1-flash-1214
           REVIEW_MODE: both
           TONE_MODE: balanced
         run: |
