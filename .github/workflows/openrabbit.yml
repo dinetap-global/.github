@@ -1,0 +1,77 @@
+name: OpenRabbit
+
+# Posts an AI review (a summary and up to 5 inline comments) on a pull request with OpenRabbit
+# (https://github.com/aryanbrite/openrabbit) and OpenRouter's free models. The review is advice: no ruleset requires it,
+# and the job passes when no model answers. Why, and what each vendor receives:
+# docs/decisions/2026-12-29-openrabbit-on-free-models.md in dinetap-global/core.
+# This repository runs it on its own pull requests; every other one calls it (workflow_call) from a workflow of its own
+# with the same trigger, so the steps live only here.
+# pull_request_target runs this file from the default branch, so a pull request can't change what gets the key. The job
+# never checks out the pull request: OpenRabbit reads its diff through GitHub's API.
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review]
+  workflow_call:
+    secrets:
+      LLM_API_KEY:
+        description: OpenRouter API key
+        required: false
+
+# Every job states the token permissions it needs; a calling job grants the same two.
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  review:
+    name: openrabbit
+    # Drafts and forks are skipped: a review of each spends the free models' daily requests, and anyone can open a pull
+    # request from a fork of a public repository.
+    if: >-
+      !github.event.pull_request.draft
+      && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: sengi-basic-2-ubuntu-2404
+    timeout-minutes: 20
+    # Only the newest commit is worth a review.
+    concurrency:
+      group: openrabbit-${{ github.repository }}-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    permissions:
+      contents: read # the changed files
+      pull-requests: write # the review
+    steps:
+      # Not `uses: aryanbrite/openrabbit`: that action calls actions/setup-node by tag, and the organisation allows only
+      # actions pinned to a full commit SHA, nested ones included. These are its own steps, at a pinned commit.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          repository: aryanbrite/openrabbit
+          ref: 0350c5ff79e6efb3ba92898a46a2e420ae1c526c # main
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "20" # the version OpenRabbit's action.yml sets
+      # OpenRabbit has no setting for this, and the AI tooling data handling policy needs it for our code: OpenRouter
+      # then uses only endpoints that keep nothing and train on nothing, and refuses the request when there is none.
+      - name: Ask OpenRouter for zero data retention
+        run: |
+          sed -i "s/^      stream: false,$/&\n      provider: { data_collection: 'deny', zdr: true },/" src/llm/groq.ts
+          grep -qF "provider: { data_collection: 'deny', zdr: true }," src/llm/groq.ts
+      - name: Build
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+      # It runs in an empty folder because it lists the current one as the reviewed repository's files.
+      - name: Review
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_PROVIDER: openrouter
+          LLM_MODEL: openrouter/free
+          REVIEW_MODE: both
+          TONE_MODE: balanced
+        run: |
+          cd "$(mktemp -d)"
+          timeout 15m node "$GITHUB_WORKSPACE/dist/action.js" ||
+            echo "::warning::OpenRabbit posted no review; its error is above (often the free models' request limit), or it took over 15 minutes"
