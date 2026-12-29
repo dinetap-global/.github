@@ -17,6 +17,9 @@ on:
       OPENRABBIT_LLM_API_KEY:
         description: OpenRouter API key
         required: false
+      OPENRABBIT_APP_PRIVATE_KEY:
+        description: Private key of the GitHub App that posts the review, from the caller's openrabbit environment
+        required: false
 
 # Every job states the token permissions it needs; a calling job grants the same two.
 permissions: {}
@@ -35,13 +38,20 @@ jobs:
       && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: sengi-basic-2-ubuntu-2404
     timeout-minutes: 20
+    # Holds the app's key, for runs from main only (infra/projects/saas/github.ts in dinetap-global/core creates it in each
+    # repository). No deployment is recorded: nothing is deployed.
+    environment:
+      name: openrabbit
+      deployment: false
     # Only the newest commit is worth a review.
     concurrency:
       group: openrabbit-${{ github.repository }}-${{ github.event.pull_request.number }}
       cancel-in-progress: true
     permissions:
       contents: read # the changed files
-      pull-requests: write # the review
+      pull-requests: write # the review, when there is no app token
+    env:
+      HAS_APP: ${{ vars.OPENRABBIT_APP_CLIENT_ID != '' && secrets.OPENRABBIT_APP_PRIVATE_KEY != '' }}
     steps:
       # Not `uses: aryanbrite/openrabbit`: that action calls actions/setup-node by tag, and the organisation allows only
       # actions pinned to a full commit SHA, nested ones included. These are its own steps, at a pinned commit.
@@ -53,7 +63,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24"
-      # Five edits OpenRabbit has no setting for; the step fails when one doesn't apply to the pinned commit.
+      # Six edits OpenRabbit has no setting for; the step fails when one doesn't apply to the pinned commit.
       # 1. Zero data retention, which the AI tooling data handling policy needs for our code: OpenRouter then uses only
       #    endpoints that don't train on it or store it, and refuses the request when there is none. Endpoints that keep
       #    prompts to detect abuse (Safety Retention) are ruled out only by the guardrail of the key's workspace.
@@ -65,6 +75,7 @@ jobs:
       #    the next one gets the request.
       # 5. Inline mode posts only comments on changed lines, and only issues (no questions, suggestions or style notes): no
       #    overview, and nothing at all when there is no issue.
+      # 6. REVIEW_TOKEN, when set, posts the review; GITHUB_TOKEN still does the reading.
       - name: Edit OpenRabbit's source
         run: |
           git apply <<'PATCH'
@@ -127,24 +138,39 @@ jobs:
           +      .filter(({ type }) => context.reviewMode !== 'inline' || !['question', 'suggestion', 'style'].includes(type ?? ''))
           +      .slice(0, 5);
 
-          @@ -1157,2 +1162,8 @@ export async function runReview(context: ReviewContext): Promise<void> {
+          @@ -1157,3 +1162,10 @@ export async function runReview(context: ReviewContext): Promise<void> {
 
+          -  await octokit.rest.pulls.createReview(createParams as any);
           +  if (context.reviewMode === 'inline') {
           +    delete createParams.body;
           +    console.log(`${mappedComments.length} issues to post, ${unmappedComments.length} not placed on a changed line`);
           +    if (!mappedComments.length) return;
           +  }
           +
-             await octokit.rest.pulls.createReview(createParams as any);
+          +  const poster = process.env.REVIEW_TOKEN ? new Octokit({ auth: process.env.REVIEW_TOKEN }) : octokit;
+          +  await poster.rest.pulls.createReview(createParams as any);
+           }
           PATCH
       - name: Build
         run: |
           npm ci --ignore-scripts
           npm run build
+      # The review is posted under the app's name. The app has one permission, pull requests, and this token works on this
+      # repository only and is revoked when the job ends. Without the app, github-actions[bot] posts.
+      - name: Sign in as the app
+        id: app
+        if: env.HAS_APP == 'true'
+        continue-on-error: true
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.OPENRABBIT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.OPENRABBIT_APP_PRIVATE_KEY }}
+          permission-pull-requests: write
       # It runs in an empty folder because it lists the current one as the reviewed repository's files.
       - name: Review
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          REVIEW_TOKEN: ${{ steps.app.outputs.token }}
           LLM_API_KEY: ${{ secrets.OPENRABBIT_LLM_API_KEY }}
           LLM_PROVIDER: openrouter
           # Few free models keep nothing, and their shared limits are often spent, so a cheap paid one answers then.
