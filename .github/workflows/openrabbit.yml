@@ -73,8 +73,8 @@ jobs:
       #    after the first hunk land on the wrong line.
       # 4. LLM_MODEL is a list, tried in order: when a model fails or gives an empty answer, the log says why and
       #    the next one gets the request.
-      # 5. Inline mode posts only comments on changed lines, and only issues (no questions, suggestions or style notes): no
-      #    overview, and nothing at all when there is no issue.
+      # 5. Inline mode posts only comments on changed lines, and only ones labelled bug, security, reuse or
+      #    scope-drift: no overview, and nothing at all when there is no such issue.
       # 6. REVIEW_TOKEN, when set, posts the review; GITHUB_TOKEN still does the reading.
       - name: Edit OpenRabbit's source
         run: |
@@ -135,7 +135,7 @@ jobs:
           -    : allComments.filter((comment) => commentablePaths.has(comment.path)).slice(0, 5);
           +    : allComments
           +      .filter((comment) => commentablePaths.has(comment.path))
-          +      .filter(({ type }) => context.reviewMode !== 'inline' || !['question', 'suggestion', 'style'].includes(type ?? ''))
+          +      .filter(({ type }) => context.reviewMode !== 'inline' || ['bug', 'security', 'reuse', 'scope-drift'].includes(type ?? ''))
           +      .slice(0, 5);
 
           @@ -1157,3 +1162,10 @@ export async function runReview(context: ReviewContext): Promise<void> {
