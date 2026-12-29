@@ -1,7 +1,7 @@
 name: OpenRabbit
 
-# Posts an AI review (a summary and up to 5 inline comments) on a pull request with OpenRabbit
-# (https://github.com/aryanbrite/openrabbit) and OpenRouter's free models. The review is advice: no ruleset requires it,
+# Posts an AI review (a summary and up to 5 inline comments) on each pull request that isn't a draft or from a fork, with
+# OpenRabbit (https://github.com/aryanbrite/openrabbit) and OpenRouter's free models. The review is advice: no ruleset requires it,
 # and the job passes when no model answers. Why, and what each vendor receives:
 # docs/decisions/2026-12-29-openrabbit-on-free-models.md in dinetap-global/core.
 # This repository runs it on its own pull requests; every other one calls it (workflow_call) from a workflow of its own
@@ -51,14 +51,43 @@ jobs:
           ref: 0350c5ff79e6efb3ba92898a46a2e420ae1c526c # main
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "20" # the version OpenRabbit's action.yml sets
-      # OpenRabbit has no setting for this, and the AI tooling data handling policy needs it for our code: OpenRouter
-      # then uses only endpoints that don't train on it or store it, and refuses the request when there is none. Endpoints
-      # that keep prompts to detect abuse (Safety Retention) are ruled out only by the guardrail of the key's workspace.
-      - name: Ask OpenRouter for zero data retention
+          node-version: "24"
+      # Three edits OpenRabbit has no setting for; the step fails when one doesn't apply to the pinned commit.
+      # 1. Zero data retention, which the AI tooling data handling policy needs for our code: OpenRouter then uses only
+      #    endpoints that don't train on it or store it, and refuses the request when there is none. Endpoints that keep
+      #    prompts to detect abuse (Safety Retention) are ruled out only by the guardrail of the key's workspace.
+      # 2. An answer with no text (an error sent with HTTP 200, or all tokens spent on reasoning) is an error. OpenRabbit
+      #    otherwise posts a review that says nothing.
+      # 3. GitHub counts each `@@` line after a file's first in a comment's position. OpenRabbit skips them, so comments
+      #    after the first hunk land on the wrong line.
+      - name: Edit OpenRabbit's source
         run: |
-          sed -i "s/^      stream: false,$/&\n      provider: { data_collection: 'deny', zdr: true },/" src/llm/groq.ts
-          grep -qF "provider: { data_collection: 'deny', zdr: true }," src/llm/groq.ts
+          git apply <<'PATCH'
+          diff --git a/src/llm/groq.ts b/src/llm/groq.ts
+          --- a/src/llm/groq.ts
+          +++ b/src/llm/groq.ts
+          @@ -238,2 +238,3 @@ export class GroqClient implements LLMClient {
+                 stream: false,
+          +      provider: { data_collection: 'deny', zdr: true },
+               };
+          @@ -263,2 +264,5 @@ export class GroqClient implements LLMClient {
+                   const responseBody = await response.json();
+          +        if (!(responseBody as any)?.choices?.[0]?.message?.content?.trim()) {
+          +          throw new Error(`no answer from the model: ${JSON.stringify(responseBody).slice(0, 500)}`);
+          +        }
+                   const text = extractTextFromResponse(responseBody);
+          diff --git a/src/reviewer.ts b/src/reviewer.ts
+          --- a/src/reviewer.ts
+          +++ b/src/reviewer.ts
+          @@ -26,2 +26,3 @@ function mapLineToPosition(patch: string | null, targetLine: number): number | n
+               if (rawLine.startsWith('@@')) {
+          +      if (position) position++;
+                 const match = /@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(rawLine);
+          @@ -77,2 +78,3 @@ function mapLineToPositionWithContent(patch: string | null, targetLine: number,
+               if (rawLine.startsWith('@@')) {
+          +      if (position) position++;
+                 const match = /@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(rawLine);
+          PATCH
       - name: Build
         run: |
           npm ci --ignore-scripts
