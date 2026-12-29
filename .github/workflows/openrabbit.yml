@@ -1,6 +1,6 @@
 name: OpenRabbit
 
-# Posts an AI review (a summary and up to 5 inline comments) on each pull request that isn't a draft or from a fork, with
+# Posts an AI review (up to 5 inline comments on issues, no overview) on each pull request that isn't a draft or from a fork, with
 # OpenRabbit (https://github.com/aryanbrite/openrabbit) and OpenRouter's free models, or a cheap paid one when they fail.
 # The review is advice: no ruleset requires it, and the job passes when no model answers. Why, and what each vendor
 # receives:
@@ -53,7 +53,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24"
-      # Four edits OpenRabbit has no setting for; the step fails when one doesn't apply to the pinned commit.
+      # Five edits OpenRabbit has no setting for; the step fails when one doesn't apply to the pinned commit.
       # 1. Zero data retention, which the AI tooling data handling policy needs for our code: OpenRouter then uses only
       #    endpoints that don't train on it or store it, and refuses the request when there is none. Endpoints that keep
       #    prompts to detect abuse (Safety Retention) are ruled out only by the guardrail of the key's workspace.
@@ -63,6 +63,8 @@ jobs:
       #    after the first hunk land on the wrong line.
       # 4. LLM_MODEL is a list, tried in order: when a model fails or gives an empty answer, the log says why and
       #    the next one gets the request.
+      # 5. Inline mode posts only comments on changed lines, and only issues (no questions, suggestions or style notes): no
+      #    overview, and nothing at all when there is no issue.
       - name: Edit OpenRabbit's source
         run: |
           git apply <<'PATCH'
@@ -117,6 +119,23 @@ jobs:
                if (rawLine.startsWith('@@')) {
           +      if (position) position++;
                  const match = /@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(rawLine);
+          @@ -1083,3 +1085,6 @@ export async function runReview(context: ReviewContext): Promise<void> {
+               ? []
+          -    : allComments.filter((comment) => commentablePaths.has(comment.path)).slice(0, 5);
+          +    : allComments
+          +      .filter((comment) => commentablePaths.has(comment.path))
+          +      .filter(({ type }) => context.reviewMode !== 'inline' || !['question', 'suggestion', 'style'].includes(type ?? ''))
+          +      .slice(0, 5);
+
+          @@ -1157,2 +1162,8 @@ export async function runReview(context: ReviewContext): Promise<void> {
+
+          +  if (context.reviewMode === 'inline') {
+          +    delete createParams.body;
+          +    console.log(`${mappedComments.length} issues to post, ${unmappedComments.length} not placed on a changed line`);
+          +    if (!mappedComments.length) return;
+          +  }
+          +
+             await octokit.rest.pulls.createReview(createParams as any);
           PATCH
       - name: Build
         run: |
@@ -130,7 +149,7 @@ jobs:
           LLM_PROVIDER: openrouter
           # Few free models keep nothing, and their shared limits are often spent, so a cheap paid one answers then.
           LLM_MODEL: openrouter/free,deepseek/deepseek-v4.1-flash-1214
-          REVIEW_MODE: both
+          REVIEW_MODE: inline
           TONE_MODE: balanced
         run: |
           cd "$(mktemp -d)"
