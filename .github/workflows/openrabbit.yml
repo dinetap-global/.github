@@ -1,8 +1,9 @@
 name: OpenRabbit
 
 # Posts an AI review (a summary and up to 5 inline comments) on each pull request that isn't a draft or from a fork, with
-# OpenRabbit (https://github.com/aryanbrite/openrabbit) and OpenRouter's free models. The review is advice: no ruleset requires it,
-# and the job passes when no model answers. Why, and what each vendor receives:
+# OpenRabbit (https://github.com/aryanbrite/openrabbit) and OpenRouter's free models, or a cheap paid one when they fail.
+# The review is advice: no ruleset requires it, and the job passes when no model answers. Why, and what each vendor
+# receives:
 # docs/decisions/2026-12-29-openrabbit-on-free-models.md in dinetap-global/core.
 # This repository runs it on its own pull requests; every other one calls it (workflow_call) from a workflow of its own
 # with the same trigger, so the steps live only here.
@@ -52,7 +53,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24"
-      # Three edits OpenRabbit has no setting for; the step fails when one doesn't apply to the pinned commit.
+      # Four edits OpenRabbit has no setting for; the step fails when one doesn't apply to the pinned commit.
       # 1. Zero data retention, which the AI tooling data handling policy needs for our code: OpenRouter then uses only
       #    endpoints that don't train on it or store it, and refuses the request when there is none. Endpoints that keep
       #    prompts to detect abuse (Safety Retention) are ruled out only by the guardrail of the key's workspace.
@@ -60,22 +61,51 @@ jobs:
       #    otherwise posts a review that says nothing.
       # 3. GitHub counts each `@@` line after a file's first in a comment's position. OpenRabbit skips them, so comments
       #    after the first hunk land on the wrong line.
+      # 4. LLM_MODEL is a list, tried in order: when a model fails or gives an empty answer, the log says why and
+      #    the next one gets the request.
       - name: Edit OpenRabbit's source
         run: |
           git apply <<'PATCH'
           diff --git a/src/llm/groq.ts b/src/llm/groq.ts
           --- a/src/llm/groq.ts
           +++ b/src/llm/groq.ts
+          @@ -220,5 +220,5 @@ export class GroqClient implements LLMClient {
+
+          -  private buildRequestBody(prompt: string) {
+          +  private buildRequestBody(prompt: string, model: string) {
+               return {
+          -      model: this.model,
+          +      model,
+                 messages: [
           @@ -238,2 +238,3 @@ export class GroqClient implements LLMClient {
                  stream: false,
           +      provider: { data_collection: 'deny', zdr: true },
                };
-          @@ -263,2 +264,5 @@ export class GroqClient implements LLMClient {
+          @@ -242,8 +243,8 @@ export class GroqClient implements LLMClient {
+             async complete(prompt: string): Promise<ReviewResponse> {
+          -    const endpoints = this.buildEndpoints();
+          -    const body = JSON.stringify(this.buildRequestBody(prompt));
+          +    const attempts = this.model.split(',').flatMap((model) => this.buildEndpoints().map((url) => ({ model, url })));
+               const failures: string[] = [];
+
+          -    for (const url of endpoints) {
+          +    for (const { model, url } of attempts) {
+                 try {
+          +        const body = JSON.stringify(this.buildRequestBody(prompt, model));
+                   const response = await fetch(url, {
+          @@ -263,2 +264,6 @@ export class GroqClient implements LLMClient {
                    const responseBody = await response.json();
           +        if (!(responseBody as any)?.choices?.[0]?.message?.content?.trim()) {
           +          throw new Error(`no answer from the model: ${JSON.stringify(responseBody).slice(0, 500)}`);
           +        }
+          +        console.log(`Answer from ${(responseBody as any).model ?? model}`);
                    const text = extractTextFromResponse(responseBody);
+          @@ -266,3 +271,4 @@ export class GroqClient implements LLMClient {
+                 } catch (error) {
+          -        failures.push(`request to ${url} failed: ${describeFetchError(error)}`);
+          +        failures.push(`${model} at ${url} failed: ${describeFetchError(error)}`);
+          +        console.log(failures.at(-1));
+                 }
           diff --git a/src/reviewer.ts b/src/reviewer.ts
           --- a/src/reviewer.ts
           +++ b/src/reviewer.ts
@@ -98,10 +128,11 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           LLM_API_KEY: ${{ secrets.OPENRABBIT_LLM_API_KEY }}
           LLM_PROVIDER: openrouter
-          LLM_MODEL: openrouter/free
+          # Few free models keep nothing, and their shared limits are often spent, so a cheap paid one answers then.
+          LLM_MODEL: openrouter/free,deepseek/deepseek-v4.1-flash-1214
           REVIEW_MODE: both
           TONE_MODE: balanced
         run: |
           cd "$(mktemp -d)"
           timeout 15m node "$GITHUB_WORKSPACE/dist/action.js" ||
-            echo "::warning::OpenRabbit posted no review; its error is above (often the free models' request limit), or it took over 15 minutes"
+            echo "::warning::OpenRabbit posted no review; its error is above (often the key's credit limit), or it took over 15 minutes"
