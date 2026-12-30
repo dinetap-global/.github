@@ -58,7 +58,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24"
-      # Six edits OpenRabbit has no setting for; the step fails when one doesn't apply to the pinned commit.
+      # Seven edits OpenRabbit has no setting for; the step fails when one doesn't apply to the pinned commit.
       # 1. Zero data retention, which the AI tooling data handling policy needs for our code: OpenRouter then uses only
       #    endpoints that don't train on it or store it, and refuses the request when there is none. Endpoints that keep
       #    prompts to detect abuse (Safety Retention) are ruled out only by the guardrail of the key's workspace.
@@ -73,6 +73,8 @@ jobs:
       #    counts what it left out.
       #    GitHub's docs ask for a text with such a review, so a refused one is sent again with one line.
       # 6. REVIEW_TOKEN, when set, posts the review; GITHUB_TOKEN still does the reading.
+      # 7. A model gets 32,000 tokens for thinking and its answer, and thinks little: with OpenRabbit's 8,192, a model often
+      #    spent them all on thinking. When a part of a large diff gets no answer, the other parts are still posted.
       - name: Edit OpenRabbit's source
         run: |
           git apply <<'PATCH'
@@ -95,7 +97,13 @@ jobs:
           -      model: this.model,
           +      model,
                  messages: [
-          @@ -238,2 +239,3 @@ export class GroqClient implements LLMClient {
+          @@ -234,6 +235,7 @@ export class GroqClient implements LLMClient {
+                 temperature: 1,
+          -      max_completion_tokens: 8192,
+          +      max_completion_tokens: 32000,
+                 top_p: 1,
+          -      reasoning_effort: 'medium',
+          +      reasoning_effort: 'low',
                  stream: false,
           +      provider: { data_collection: 'deny', zdr: true },
                };
@@ -137,12 +145,26 @@ jobs:
                if (rawLine.startsWith('@@')) {
           +      if (position) position++;
                  const match = /@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(rawLine);
-          @@ -1048,3 +1050,3 @@ export async function runReview(context: ReviewContext): Promise<void> {
+          @@ -1029,2 +1031,3 @@ export async function runReview(context: ReviewContext): Promise<void> {
+               const passSuggestions: string[] = [];
+          +    let failedPasses = 0;
+               for (let index = 0; index < groups.length; index += 1) {
+          @@ -1042,3 +1045,9 @@ export async function runReview(context: ReviewContext): Promise<void> {
+                   languageLenses: passLanguageLenses,
+          +      }).catch((error: any) => {
+          +        failedPasses += 1;
+          +        if (failedPasses === groups.length) throw error;
+          +        console.log(`::warning::OpenRabbit did not review part ${index + 1} of ${groups.length} (${group.label})`);
+          +        return null;
+                 });
+          +      if (!response) continue;
+                 passComments.push(...response.comments);
+          @@ -1048,3 +1057,3 @@ export async function runReview(context: ReviewContext): Promise<void> {
                const priorSummaries = truncateText(passSummaries.join('\n\n'), MAX_PASS_SUMMARY_CHARS);
           -    const synthesisResponse = await runReviewPass({
           +    const synthesisResponse = context.reviewMode === 'inline' ? { summary: { reuseNotes: [], actionItems: [] }, separatePrSuggestions: [] } : await runReviewPass({
                  title: pullRequest.title,
-          @@ -1083,3 +1085,6 @@ export async function runReview(context: ReviewContext): Promise<void> {
+          @@ -1083,3 +1092,6 @@ export async function runReview(context: ReviewContext): Promise<void> {
                ? []
           -    : allComments.filter((comment) => commentablePaths.has(comment.path)).slice(0, 5);
           +    : allComments
@@ -150,14 +172,14 @@ jobs:
           +      .filter(({ type }) => context.reviewMode !== 'inline' || ['bug', 'security', 'reuse', 'scope-drift'].includes(type ?? ''))
           +      .slice(0, 5);
 
-          @@ -1119,3 +1124,5 @@ export async function runReview(context: ReviewContext): Promise<void> {
+          @@ -1119,3 +1131,5 @@ export async function runReview(context: ReviewContext): Promise<void> {
                const fileContent = fileContentCache.get(comment.path) ?? null;
           -    const position = mapLineToPositionWithContent(file?.patch ?? null, comment.line, fileContent);
           +    const position = context.reviewMode === 'inline'
           +      ? mapLineToPosition(file?.patch ?? null, comment.line)
           +      : mapLineToPositionWithContent(file?.patch ?? null, comment.line, fileContent);
 
-          @@ -1157,3 +1164,13 @@ export async function runReview(context: ReviewContext): Promise<void> {
+          @@ -1157,3 +1171,13 @@ export async function runReview(context: ReviewContext): Promise<void> {
 
           -  await octokit.rest.pulls.createReview(createParams as any);
           +  if (context.reviewMode === 'inline') {
