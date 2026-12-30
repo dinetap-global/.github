@@ -76,6 +76,7 @@ jobs:
       # 5. Inline mode posts only comments labelled bug, security, reuse or scope-drift, on the exact line the model names when
       #    the diff shows it, and nothing at all when there are none. It neither asks for nor posts an overview. The log
       #    counts what it left out.
+      #    GitHub's docs ask for a text with such a review, so a refused one is sent again with one line.
       # 6. REVIEW_TOKEN, when set, posts the review; GITHUB_TOKEN still does the reading.
       - name: Edit OpenRabbit's source
         run: |
@@ -83,10 +84,14 @@ jobs:
           diff --git a/src/llm/groq.ts b/src/llm/groq.ts
           --- a/src/llm/groq.ts
           +++ b/src/llm/groq.ts
-          @@ -82,2 +82,3 @@ function normalizeReviewResponse(value: unknown): ReviewResponse {
+          @@ -82,5 +82,6 @@ function normalizeReviewResponse(value: unknown): ReviewResponse {
                  .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
           +      .map((item) => ({ ...item, type: String(item.type).trim().toLowerCase() } as Record<string, unknown>))
                  .map((item) => ({
+                   path: typeof item.path === 'string' ? item.path : '',
+          -        line: typeof item.line === 'number' && item.line > 0 ? item.line : 1,
+          +        line: Number(item.line) > 0 ? Number(item.line) : 0,
+                   body: typeof item.body === 'string' ? item.body.trim() : '',
           @@ -220,5 +221,5 @@ export class GroqClient implements LLMClient {
 
           -  private buildRequestBody(prompt: string) {
@@ -157,17 +162,20 @@ jobs:
           +      ? mapLineToPosition(file?.patch ?? null, comment.line)
           +      : mapLineToPositionWithContent(file?.patch ?? null, comment.line, fileContent);
 
-          @@ -1157,3 +1164,10 @@ export async function runReview(context: ReviewContext): Promise<void> {
+          @@ -1157,3 +1164,13 @@ export async function runReview(context: ReviewContext): Promise<void> {
 
           -  await octokit.rest.pulls.createReview(createParams as any);
           +  if (context.reviewMode === 'inline') {
           +    delete createParams.body;
-          +    console.log(`${allComments.length} comments from the model: ${mappedComments.length} to post, ${unmappedComments.length} not placed (${unmappedComments.map((c) => `${c.path}:${c.line}`).join(', ')}), the rest not labelled as an issue or over the limit of 5`);
+          +    console.log(`${allComments.length} comments from the model: ${mappedComments.length} to post, ${unmappedComments.length} not placed (${unmappedComments.map((c) => `${c.path}:${c.line}`).join(', ')}), the rest not labelled as an issue, in a file it skipped, or over the limit of 5`);
           +    if (!mappedComments.length) return;
           +  }
           +
           +  const poster = process.env.REVIEW_TOKEN ? new Octokit({ auth: process.env.REVIEW_TOKEN }) : octokit;
-          +  await poster.rest.pulls.createReview(createParams as any);
+          +  await poster.rest.pulls.createReview(createParams as any).catch((error: any) => {
+          +    if (context.reviewMode !== 'inline' || error.status !== 422) throw error;
+          +    return poster.rest.pulls.createReview({ ...createParams, body: `OpenRabbit found ${mappedComments.length} issue(s).` } as any);
+          +  });
            }
           PATCH
       - name: Build
