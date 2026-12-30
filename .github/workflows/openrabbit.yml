@@ -18,7 +18,7 @@ on:
         description: OpenRouter API key
         required: false
       OPENRABBIT_APP_PRIVATE_KEY:
-        description: Private key of the GitHub App that posts the review, from the caller's openrabbit environment
+        description: Private key of the GitHub App that posts the review
         required: false
 
 # Every job states the token permissions it needs; a calling job grants the same two.
@@ -38,11 +38,6 @@ jobs:
       && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: sengi-basic-2-ubuntu-2404
     timeout-minutes: 20
-    # Holds the app's key, for runs from main only (infra/projects/saas/github.ts in dinetap-global/core creates it in each
-    # repository). No deployment is recorded: nothing is deployed.
-    environment:
-      name: openrabbit
-      deployment: false
     # Only the newest commit is worth a review.
     concurrency:
       group: openrabbit-${{ github.repository }}-${{ github.event.pull_request.number }}
