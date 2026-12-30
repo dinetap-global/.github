@@ -58,7 +58,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24"
-      # Seven edits OpenRabbit has no setting for; the step fails when one doesn't apply to the pinned commit.
+      # Eight edits OpenRabbit has no setting for; the step fails when one doesn't apply to the pinned commit.
       # 1. Zero data retention, which the AI tooling data handling policy needs for our code: OpenRouter then uses only
       #    endpoints that don't train on it or store it, and refuses the request when there is none. Endpoints that keep
       #    prompts to detect abuse (Safety Retention) are ruled out only by the guardrail of the key's workspace.
@@ -74,7 +74,10 @@ jobs:
       #    GitHub's docs ask for a text with such a review, so a refused one is sent again with one line.
       # 6. REVIEW_TOKEN, when set, posts the review; GITHUB_TOKEN still does the reading.
       # 7. A model gets 32,000 tokens for thinking and its answer, and thinks little: with OpenRabbit's 8,192, a model often
-      #    spent them all on thinking. When a part of a large diff gets no answer, the other parts are still posted.
+      #    spent them all on thinking. When a part of a large diff gets no answer, or none within REVIEW_SECONDS of the start,
+      #    the other parts are still posted.
+      # 8. A request for Claude goes only to Anthropic, which keeps it up to 30 days (longer when flagged) and doesn't train
+      #    on it, so it can't ask for zero retention. The log warns when it wasn't paid for by our own Anthropic key.
       - name: Edit OpenRabbit's source
         run: |
           git apply <<'PATCH'
@@ -89,7 +92,12 @@ jobs:
           -        line: typeof item.line === 'number' && item.line > 0 ? item.line : 1,
           +        line: Number(item.line) > 0 ? Number(item.line) : 0,
                    body: typeof item.body === 'string' ? item.body.trim() : '',
-          @@ -220,5 +221,5 @@ export class GroqClient implements LLMClient {
+          @@ -177,2 +178,4 @@ function parseReviewResponse(raw: string): ReviewResponse {
+
+          +const deadline = AbortSignal.timeout(Number(process.env.REVIEW_SECONDS) * 1000);
+          +
+           function describeFetchError(error: unknown): string {
+          @@ -220,5 +223,5 @@ export class GroqClient implements LLMClient {
 
           -  private buildRequestBody(prompt: string) {
           +  private buildRequestBody(prompt: string, model: string) {
@@ -97,7 +105,7 @@ jobs:
           -      model: this.model,
           +      model,
                  messages: [
-          @@ -234,6 +235,7 @@ export class GroqClient implements LLMClient {
+          @@ -234,6 +237,7 @@ export class GroqClient implements LLMClient {
                  temperature: 1,
           -      max_completion_tokens: 8192,
           +      max_completion_tokens: 32000,
@@ -105,9 +113,9 @@ jobs:
           -      reasoning_effort: 'medium',
           +      reasoning_effort: 'low',
                  stream: false,
-          +      provider: { data_collection: 'deny', zdr: true },
+          +      provider: model.startsWith('anthropic/') ? { only: ['anthropic'], data_collection: 'deny' } : { data_collection: 'deny', zdr: true },
                };
-          @@ -242,8 +244,8 @@ export class GroqClient implements LLMClient {
+          @@ -242,8 +246,8 @@ export class GroqClient implements LLMClient {
              async complete(prompt: string): Promise<ReviewResponse> {
           -    const endpoints = this.buildEndpoints();
           -    const body = JSON.stringify(this.buildRequestBody(prompt));
@@ -119,12 +127,19 @@ jobs:
                  try {
           +        const body = JSON.stringify(this.buildRequestBody(prompt, model));
                    const response = await fetch(url, {
-          @@ -263,6 +265,13 @@ export class GroqClient implements LLMClient {
+          @@ -255,2 +259,3 @@ export class GroqClient implements LLMClient {
+                     body,
+          +          signal: deadline,
+                   });
+          @@ -263,6 +268,16 @@ export class GroqClient implements LLMClient {
                    const responseBody = await response.json();
           +        if (!(responseBody as any)?.choices?.[0]?.message?.content?.trim()) {
           +          throw new Error(`no answer from the model: ${JSON.stringify(responseBody).slice(0, 500)}`);
           +        }
           +        console.log(`Answer from ${(responseBody as any).model ?? model}`);
+          +        if (model.startsWith('anthropic/') && (responseBody as any).usage?.is_byok === false) {
+          +          console.log('::warning::Claude answered on OpenRouter credits, not on our own key: check the key in OpenRouter');
+          +        }
                    const text = extractTextFromResponse(responseBody);
           +        const answer = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));
           +        if (!Array.isArray(answer.comments)) throw new Error('the answer has no list of comments');
@@ -218,7 +233,10 @@ jobs:
           LLM_API_KEY: ${{ secrets.OPENRABBIT_LLM_API_KEY }}
           LLM_PROVIDER: openrouter
           # Few free models keep nothing, and their shared limits are often spent, so a cheap paid one answers then.
-          LLM_MODEL: openrouter/free,deepseek/deepseek-v4.1-flash-1214
+          # The organisation variable OPENRABBIT_CLAUDE, set to `on`, puts Claude first, on our own Anthropic key; when that
+          # key's credit is spent, its requests fail and the others answer.
+          LLM_MODEL: ${{ vars.OPENRABBIT_CLAUDE == 'on' && 'anthropic/claude-sonnet-5.6,' || '' }}openrouter/free,deepseek/deepseek-v4.1-flash-1214
+          REVIEW_SECONDS: 720 # under the 15 minutes below, which leaves time to post what was found
           REVIEW_MODE: inline
           TONE_MODE: balanced
         run: |
