@@ -67,14 +67,15 @@ jobs:
       # 1. Zero data retention, which the AI tooling data handling policy needs for our code: OpenRouter then uses only
       #    endpoints that don't train on it or store it, and refuses the request when there is none. Endpoints that keep
       #    prompts to detect abuse (Safety Retention) are ruled out only by the guardrail of the key's workspace.
-      # 2. An answer with no text (an error sent with HTTP 200, or all tokens spent on reasoning) is an error. OpenRabbit
-      #    otherwise posts a review that says nothing.
+      # 2. An answer with no text (an error sent with HTTP 200, or all tokens spent on reasoning), or that isn't the JSON
+      #    asked for (prose, or cut off), is an error. OpenRabbit otherwise takes it as a review with no issues.
       # 3. GitHub counts each `@@` line after a file's first in a comment's position. OpenRabbit skips them, so comments
       #    after the first hunk land on the wrong line.
       # 4. LLM_MODEL is a list, tried in order: when a model fails or gives an empty answer, the log says why and
       #    the next one gets the request.
-      # 5. Inline mode posts only comments on changed lines, and only ones labelled bug, security, reuse or
-      #    scope-drift: no overview, and nothing at all when there is no such issue.
+      # 5. Inline mode posts only comments labelled bug, security, reuse or scope-drift, on the exact line the model names when
+      #    the diff shows it, and nothing at all when there are none. It neither asks for nor posts an overview. The log
+      #    counts what it left out.
       # 6. REVIEW_TOKEN, when set, posts the review; GITHUB_TOKEN still does the reading.
       - name: Edit OpenRabbit's source
         run: |
@@ -82,7 +83,11 @@ jobs:
           diff --git a/src/llm/groq.ts b/src/llm/groq.ts
           --- a/src/llm/groq.ts
           +++ b/src/llm/groq.ts
-          @@ -220,5 +220,5 @@ export class GroqClient implements LLMClient {
+          @@ -82,2 +82,3 @@ function normalizeReviewResponse(value: unknown): ReviewResponse {
+                 .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+          +      .map((item) => ({ ...item, type: String(item.type).trim().toLowerCase() } as Record<string, unknown>))
+                 .map((item) => ({
+          @@ -220,5 +221,5 @@ export class GroqClient implements LLMClient {
 
           -  private buildRequestBody(prompt: string) {
           +  private buildRequestBody(prompt: string, model: string) {
@@ -90,11 +95,11 @@ jobs:
           -      model: this.model,
           +      model,
                  messages: [
-          @@ -238,2 +238,3 @@ export class GroqClient implements LLMClient {
+          @@ -238,2 +239,3 @@ export class GroqClient implements LLMClient {
                  stream: false,
           +      provider: { data_collection: 'deny', zdr: true },
                };
-          @@ -242,8 +243,8 @@ export class GroqClient implements LLMClient {
+          @@ -242,8 +244,8 @@ export class GroqClient implements LLMClient {
              async complete(prompt: string): Promise<ReviewResponse> {
           -    const endpoints = this.buildEndpoints();
           -    const body = JSON.stringify(this.buildRequestBody(prompt));
@@ -106,14 +111,16 @@ jobs:
                  try {
           +        const body = JSON.stringify(this.buildRequestBody(prompt, model));
                    const response = await fetch(url, {
-          @@ -263,2 +264,6 @@ export class GroqClient implements LLMClient {
+          @@ -263,6 +265,13 @@ export class GroqClient implements LLMClient {
                    const responseBody = await response.json();
           +        if (!(responseBody as any)?.choices?.[0]?.message?.content?.trim()) {
           +          throw new Error(`no answer from the model: ${JSON.stringify(responseBody).slice(0, 500)}`);
           +        }
           +        console.log(`Answer from ${(responseBody as any).model ?? model}`);
                    const text = extractTextFromResponse(responseBody);
-          @@ -266,3 +271,4 @@ export class GroqClient implements LLMClient {
+          +        const answer = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));
+          +        if (!Array.isArray(answer.comments)) throw new Error('the answer has no list of comments');
+                   return parseReviewResponse(text);
                  } catch (error) {
           -        failures.push(`request to ${url} failed: ${describeFetchError(error)}`);
           +        failures.push(`${model} at ${url} failed: ${describeFetchError(error)}`);
@@ -130,6 +137,11 @@ jobs:
                if (rawLine.startsWith('@@')) {
           +      if (position) position++;
                  const match = /@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(rawLine);
+          @@ -1048,3 +1050,3 @@ export async function runReview(context: ReviewContext): Promise<void> {
+               const priorSummaries = truncateText(passSummaries.join('\n\n'), MAX_PASS_SUMMARY_CHARS);
+          -    const synthesisResponse = await runReviewPass({
+          +    const synthesisResponse = context.reviewMode === 'inline' ? { summary: { reuseNotes: [], actionItems: [] }, separatePrSuggestions: [] } : await runReviewPass({
+                 title: pullRequest.title,
           @@ -1083,3 +1085,6 @@ export async function runReview(context: ReviewContext): Promise<void> {
                ? []
           -    : allComments.filter((comment) => commentablePaths.has(comment.path)).slice(0, 5);
@@ -138,12 +150,19 @@ jobs:
           +      .filter(({ type }) => context.reviewMode !== 'inline' || ['bug', 'security', 'reuse', 'scope-drift'].includes(type ?? ''))
           +      .slice(0, 5);
 
-          @@ -1157,3 +1162,10 @@ export async function runReview(context: ReviewContext): Promise<void> {
+          @@ -1119,3 +1124,5 @@ export async function runReview(context: ReviewContext): Promise<void> {
+               const fileContent = fileContentCache.get(comment.path) ?? null;
+          -    const position = mapLineToPositionWithContent(file?.patch ?? null, comment.line, fileContent);
+          +    const position = context.reviewMode === 'inline'
+          +      ? mapLineToPosition(file?.patch ?? null, comment.line)
+          +      : mapLineToPositionWithContent(file?.patch ?? null, comment.line, fileContent);
+
+          @@ -1157,3 +1164,10 @@ export async function runReview(context: ReviewContext): Promise<void> {
 
           -  await octokit.rest.pulls.createReview(createParams as any);
           +  if (context.reviewMode === 'inline') {
           +    delete createParams.body;
-          +    console.log(`${mappedComments.length} issues to post, ${unmappedComments.length} not placed on a changed line`);
+          +    console.log(`${allComments.length} comments from the model: ${mappedComments.length} to post, ${unmappedComments.length} not placed (${unmappedComments.map((c) => `${c.path}:${c.line}`).join(', ')}), the rest not labelled as an issue or over the limit of 5`);
           +    if (!mappedComments.length) return;
           +  }
           +
