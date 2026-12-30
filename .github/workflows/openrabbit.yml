@@ -75,7 +75,7 @@ jobs:
       # 6. REVIEW_TOKEN, when set, posts the review; GITHUB_TOKEN still does the reading.
       # 7. A model gets 32,000 tokens for thinking and its answer, and thinks little: with OpenRabbit's 8,192, a model often
       #    spent them all on thinking. When a part of a large diff gets no answer, or none within REVIEW_SECONDS of the start,
-      #    the other parts are still posted. A request gets half of the time left, so a stuck model leaves time for the others.
+      #    the other parts are still posted. The last model gets half of the time left and the others a third, so a stuck one leaves time.
       # 8. A request for Claude goes only to Anthropic, which keeps it up to 30 days (longer when flagged) and doesn't train
       #    on it, so it can't ask for zero retention. The log warns when it wasn't paid for by our own Anthropic key.
       - name: Edit OpenRabbit's source
@@ -129,7 +129,7 @@ jobs:
                    const response = await fetch(url, {
           @@ -255,2 +259,3 @@ export class GroqClient implements LLMClient {
                      body,
-          +          signal: AbortSignal.timeout(Math.max(1, Math.ceil((endsAt - Date.now()) / 2))),
+          +          signal: AbortSignal.timeout(Math.max(1, Math.ceil((endsAt - Date.now()) / (this.model.endsWith(model) ? 2 : 3)))),
                    });
           @@ -263,6 +268,16 @@ export class GroqClient implements LLMClient {
                    const responseBody = await response.json();
