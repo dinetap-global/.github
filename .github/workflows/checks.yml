@@ -75,3 +75,24 @@ jobs:
           ../.github/scripts/openrabbit/apply.sh
           npm ci --ignore-scripts
           npm run build
+
+  # The scan every repository must pass, on a history with a secret where it is easiest to miss.
+  secret-scan:
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the gitleaks that secret-scan.yml uses
+        run: |
+          value() { sed -n "s/^ *$1: //p" .github/workflows/secret-scan.yml; }
+          version=$(value GITLEAKS_VERSION)
+          curl -sSfL -o "$RUNNER_TEMP/gitleaks.tar.gz" "https://github.com/gitleaks/gitleaks/releases/download/v${version}/gitleaks_${version}_linux_arm64.tar.gz"
+          echo "$(value GITLEAKS_SHA256)  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: secret-scan fixtures (a secret typed into a merge)
+        run: .github/scripts/secret-scan-test.sh
