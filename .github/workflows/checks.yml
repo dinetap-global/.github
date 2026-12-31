@@ -42,3 +42,36 @@ jobs:
           curl -sSfL --retry 3 -o "$RUNNER_TEMP/schedule.json" https://raw.githubusercontent.com/nodejs/Release/main/schedule.json
           python3 .github/scripts/check-runtimes-test.py
           SCHEDULE="$RUNNER_TEMP/schedule.json" python3 .github/scripts/check-runtimes.py
+
+  # OpenRabbit reviews every repository's pull requests, and its workflow runs from main, so a mistake in our changes to it
+  # shows only after a merge. This builds it here, without the keys: the changes apply, compile and pass their tests.
+  openrabbit:
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+      - name: Fixtures of our changes to OpenRabbit
+        run: node --test .github/scripts/openrabbit/dinetap.test.ts
+      - name: Find the OpenRabbit commit the review runs
+        id: pinned
+        run: |
+          echo "ref=$(grep -A1 'repository: aryanbrite/openrabbit' .github/workflows/openrabbit.yml | grep -oE '[0-9a-f]{40}')" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          repository: aryanbrite/openrabbit
+          ref: ${{ steps.pinned.outputs.ref }}
+          path: openrabbit
+      - name: Our changes apply and build
+        working-directory: openrabbit
+        run: |
+          ../.github/scripts/openrabbit/apply.sh
+          npm ci --ignore-scripts
+          npm run build

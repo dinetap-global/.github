@@ -1,0 +1,104 @@
+diff --git a/src/llm/groq.ts b/src/llm/groq.ts
+--- a/src/llm/groq.ts
++++ b/src/llm/groq.ts
+@@ -82,5 +82,6 @@
+       .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
++      .map((item): Record<string, unknown> => ({ ...item, type: labelOf(item.type) }))
+       .map((item) => ({
+         path: typeof item.path === 'string' ? item.path : '',
+-        line: typeof item.line === 'number' && item.line > 0 ? item.line : 1,
++        line: lineOf(item.line),
+         body: typeof item.body === 'string' ? item.body.trim() : '',
+@@ -177,2 +178,6 @@
+ 
++import { answerText, labelOf, lineOf, modelsOf, requestFields, requestMs } from '../dinetap.js';
++
++const endsAt = Date.now() + Number(process.env.REVIEW_SECONDS) * 1000;
++
+ function describeFetchError(error: unknown): string {
+@@ -220,5 +225,4 @@
+ 
+-  private buildRequestBody(prompt: string) {
++  private buildRequestBody(prompt: string, model: string) {
+     return {
+-      model: this.model,
+       messages: [
+@@ -234,6 +238,5 @@
+       temperature: 1,
+-      max_completion_tokens: 8192,
+       top_p: 1,
+-      reasoning_effort: 'medium',
+       stream: false,
++      ...requestFields(model),
+     };
+@@ -242,8 +245,8 @@
+   async complete(prompt: string): Promise<ReviewResponse> {
+-    const endpoints = this.buildEndpoints();
+-    const body = JSON.stringify(this.buildRequestBody(prompt));
++    const models = modelsOf(this.model);
++    const attempts = models.flatMap((model) => this.buildEndpoints().map((url) => ({ model, url })));
+     const failures: string[] = [];
+ 
+-    for (const url of endpoints) {
++    for (const { model, url } of attempts) {
+       try {
+         const response = await fetch(url, {
+@@ -255,2 +258,3 @@
+-          body,
++          body: JSON.stringify(this.buildRequestBody(prompt, model)),
++          signal: AbortSignal.timeout(requestMs(endsAt - Date.now(), model === models.at(-1))),
+         });
+@@ -263,6 +267,8 @@
+         const responseBody = await response.json();
++        answerText(responseBody, model);
+         const text = extractTextFromResponse(responseBody);
+         return parseReviewResponse(text);
+       } catch (error) {
+-        failures.push(`request to ${url} failed: ${describeFetchError(error)}`);
++        failures.push(`${model} at ${url} failed: ${describeFetchError(error)}`);
++        console.log(failures.at(-1));
+       }
+diff --git a/src/reviewer.ts b/src/reviewer.ts
+--- a/src/reviewer.ts
++++ b/src/reviewer.ts
+@@ -1029,2 +1029,3 @@
+     const passSuggestions: string[] = [];
++    const failedPart = partFailures(groups.length);
+     for (let index = 0; index < groups.length; index += 1) {
+@@ -1042,3 +1043,4 @@
+         languageLenses: passLanguageLenses,
+-      });
++      }).catch((error: unknown) => failedPart(error, index, group.label));
++      if (!response) continue;
+       passComments.push(...response.comments);
+@@ -1048,3 +1050,3 @@
+     const priorSummaries = truncateText(passSummaries.join('\n\n'), MAX_PASS_SUMMARY_CHARS);
+-    const synthesisResponse = await runReviewPass({
++    const synthesisResponse = context.reviewMode === 'inline' ? { summary: { reuseNotes: [], actionItems: [] }, separatePrSuggestions: [] } : await runReviewPass({
+       title: pullRequest.title,
+@@ -1083,3 +1085,5 @@
+     ? []
+-    : allComments.filter((comment) => commentablePaths.has(comment.path)).slice(0, 5);
++    : context.reviewMode === 'inline'
++      ? issuesOf(allComments, commentablePaths)
++      : allComments.filter((comment) => commentablePaths.has(comment.path)).slice(0, 5);
+ 
+@@ -1119,3 +1123,5 @@
+     const fileContent = fileContentCache.get(comment.path) ?? null;
+-    const position = mapLineToPositionWithContent(file?.patch ?? null, comment.line, fileContent);
++    const position = context.reviewMode === 'inline'
++      ? positionOf(file?.patch, comment.line)
++      : mapLineToPositionWithContent(file?.patch ?? null, comment.line, fileContent);
+ 
+@@ -1157,3 +1163,10 @@
+ 
+-  await octokit.rest.pulls.createReview(createParams as any);
++  const poster = process.env.REVIEW_TOKEN ? new Octokit({ auth: process.env.REVIEW_TOKEN }) : octokit;
++  const createReview = (params: any) => poster.rest.pulls.createReview(params);
++  if (context.reviewMode === 'inline') {
++    console.log(countsOf(allComments, mappedComments, unmappedComments));
++    await postIssues(createReview, createParams as any, mappedComments.length);
++    return;
++  }
++  await createReview(createParams);
+ }

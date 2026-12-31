@@ -13,7 +13,7 @@ import yaml
 
 LIMIT = 30
 # Steps that are over the limit already, as (file, step name). This list only shrinks: an entry nothing needs fails.
-KNOWN = {(".github/workflows/openrabbit.yml", "Edit OpenRabbit's source")}
+KNOWN = set()
 
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1")
 RUNS = re.compile(r"(?:^|[|;&(]\s*|\s)(?:python[\d.]*|node|ruby|perl|php|deno|bun|git\s+(?:\S+\s+)*apply|patch)(?=\s|$)")
