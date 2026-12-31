@@ -32,3 +32,9 @@ jobs:
         run: |
           python3 .github/scripts/check-inline-code-test.py
           python3 .github/scripts/check-inline-code.py
+      # A Node release past its end of life gets no security fixes (check-runtimes.py).
+      - name: Every Node release still gets fixes
+        run: |
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/schedule.json" https://raw.githubusercontent.com/nodejs/Release/main/schedule.json
+          python3 .github/scripts/check-runtimes-test.py
+          SCHEDULE="$RUNNER_TEMP/schedule.json" python3 .github/scripts/check-runtimes.py
