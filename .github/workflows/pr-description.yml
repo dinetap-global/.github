@@ -1,0 +1,68 @@
+name: PR description
+
+# Checks a pull request's description and its review threads: the description fills the repository's template
+# (.github/scripts/pr-description.py), and a review finding answered as fixed names the guard that stops its kind of
+# mistake (.github/scripts/review-guards.py, a warning).
+# This repository runs it on its own pull requests; the others call it (workflow_call) from a workflow of their own with
+# the same trigger, so the scripts live only here. They are this repository's main, and the pull request's files are only
+# read: no code from it runs.
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+  workflow_call:
+
+# Every job states the token permissions it needs; a calling job grants the same two.
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  description:
+    name: pr-description
+    # A bot writes its own description.
+    if: github.event.pull_request.user.type != 'Bot'
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 5
+    permissions:
+      contents: read # the template, and main's file names
+      pull-requests: read # the review comments
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          repository: dinetap-global/.github
+          ref: main
+          path: shared
+      # The pull request's own files: its template, and the names of the guards its replies give.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+          sparse-checkout: .github
+          path: pr
+      - name: Description fills the template
+        env:
+          BODY: ${{ github.event.pull_request.body }}
+        # A pull request that adds the script runs this file before main has it.
+        run: |
+          if [ ! -f shared/.github/scripts/pr-description.py ]; then
+            echo "::notice::dinetap-global/.github's main has no .github/scripts/pr-description.py yet"
+            exit 0
+          fi
+          python3 shared/.github/scripts/pr-description.py pr/.github/PULL_REQUEST_TEMPLATE.md \
+            pr/.github/pull_request_template.md pr/pull_request_template.md shared/pull_request_template.md
+      - name: Fixed review findings name their guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          COMMENTS: ${{ runner.temp }}/comments.json
+          MAIN_TREE: ${{ runner.temp }}/main-tree.json
+        working-directory: pr
+        run: |
+          if [ ! -f ../shared/.github/scripts/review-guards.py ]; then exit 0; fi
+          gh api --paginate --slurp "repos/$REPO/pulls/$PR/comments?per_page=100" > "$COMMENTS"
+          gh api "repos/$REPO/git/trees/main?recursive=1" > "$MAIN_TREE"
+          python3 ../shared/.github/scripts/review-guards.py

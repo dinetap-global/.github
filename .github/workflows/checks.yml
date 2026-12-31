@@ -22,6 +22,10 @@ jobs:
           persist-credentials: false
       - name: approved-diff fixtures (which approvals count)
         run: python3 .github/scripts/approved-diff-test.py
+      - name: PR description fixtures (template filled, fixed findings name a guard)
+        run: |
+          python3 .github/scripts/pr-description-test.py
+          python3 .github/scripts/review-guards-test.py
       # Code inside a workflow file is out of reach of every test, so it lives in a script (check-inline-code.py).
       - name: Install the YAML parser
         run: |
