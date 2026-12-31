@@ -1,6 +1,6 @@
 name: Checks
 
-# The fixtures of the scripts this repository serves to the others.
+# The fixtures of the scripts this repository serves to the others, and the checks of its own workflows.
 on:
   pull_request:
 
@@ -22,3 +22,13 @@ jobs:
           persist-credentials: false
       - name: approved-diff fixtures (which approvals count)
         run: python3 .github/scripts/approved-diff-test.py
+      # Code inside a workflow file is out of reach of every test, so it lives in a script (check-inline-code.py).
+      - name: Install the YAML parser
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q --require-hashes -r .github/scripts/requirements.txt
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      - name: No code inside a workflow
+        run: |
+          python3 .github/scripts/check-inline-code-test.py
+          python3 .github/scripts/check-inline-code.py
