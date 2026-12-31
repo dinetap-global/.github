@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { mock, test } from 'node:test';
 
 import {
@@ -12,6 +13,7 @@ import {
   positionOf,
   postIssues,
   requestFields,
+  requestMs,
 } from './dinetap.ts';
 
 const CLAUDE = 'anthropic/some-model';
@@ -192,4 +194,62 @@ test('posts nothing when there is no comment', async () => {
   const { sent, createReview } = github();
   await postIssues(createReview, { body: 'overview' }, 0);
   assert.deepEqual(sent, []);
+});
+
+// The time budget, as the workflow sets it. Each figure is the seconds one model may take.
+const workflow = readFileSync(new URL('../../workflows/openrabbit.yml', import.meta.url), 'utf8');
+const minutes = (pattern: RegExp) => Number(pattern.exec(workflow)?.[1]) * 60;
+const BUDGET = Number(/REVIEW_SECONDS: (\d+)/.exec(workflow)?.[1]);
+const [, claude, others] = /LLM_MODEL: \$\{\{ vars\.OPENRABBIT_CLAUDE == 'on' && '([^']*)' \|\| '' \}\}(\S+)/.exec(workflow) ?? [];
+
+/**
+ * The seconds each model gets for one part of a diff, with `left` seconds to go. A model hangs (takes all it gets), fails
+ * in 5 seconds, or answers in 60.
+ */
+function allowed(models: string[], does: ('hangs' | 'fails' | 'answers')[], left: number): number[] {
+  const given: number[] = [];
+  for (const [index, model] of models.entries()) {
+    const seconds = requestMs(left * 1000, model === models.at(-1)) / 1000;
+    given.push(seconds);
+    left -= does[index] === 'hangs' ? seconds : 5;
+    if (does[index] === 'answers') break;
+  }
+  return given;
+}
+
+test('leaves the job time to post after the budget, and to say why it posted nothing', () => {
+  const [timeout, job] = [minutes(/timeout (\d+)m /), minutes(/timeout-minutes: (\d+)/)];
+  assert.deepEqual([BUDGET, timeout, job], [720, 900, 1200]);
+});
+
+test('asks Claude first when it is on, and the paid model last either way', () => {
+  assert.deepEqual(modelsOf(claude + others).map((model) => model.split('/')[0]), ['anthropic', 'openrouter', 'deepseek']);
+  assert.deepEqual(modelsOf(others).map((model) => model.split('/')[0]), ['openrouter', 'deepseek']);
+});
+
+const budgets: [string, string, ('hangs' | 'fails' | 'answers')[], number[]][] = [
+  ['Claude on, every model hangs', claude + others, ['hangs', 'hangs', 'hangs'], [240, 160, 160]],
+  ['Claude on, the first hangs', claude + others, ['hangs', 'fails', 'answers'], [240, 160, 237.5]],
+  ['Claude on, the first fails fast', claude + others, ['fails', 'hangs', 'answers'], [240, 238.334, 238.333]],
+  ['Claude on, both before the last fail fast', claude + others, ['fails', 'fails', 'answers'], [240, 238.334, 355]],
+  ['Claude on, it answers', claude + others, ['answers'], [240]],
+  ['Claude off, every model hangs', others, ['hangs', 'hangs'], [240, 240]],
+  ['Claude off, the first fails fast', others, ['fails', 'answers'], [240, 357.5]],
+  ['Claude off, the first answers', others, ['answers'], [240]],
+];
+for (const [name, list, does, expected] of budgets) {
+  test(`splits the time: ${name}`, () => {
+    assert.deepEqual(allowed(modelsOf(list), does, BUDGET), expected);
+  });
+}
+
+test('leaves time for the parts after one on which every model hangs', () => {
+  const models = modelsOf(claude + others);
+  const spent = allowed(models, ['hangs', 'hangs', 'hangs'], BUDGET).reduce((sum, seconds) => sum + seconds, 0);
+  assert.equal(BUDGET - spent, 160);
+  assert.deepEqual(allowed(models, ['hangs', 'hangs', 'answers'], BUDGET - spent), [53.334, 35.556, 35.555]);
+});
+
+test('gives a model no time, rather than no limit, once the budget is spent', () => {
+  assert.deepEqual([0, -1, -60000].map((left) => requestMs(left, true)), [1, 1, 1]);
 });
